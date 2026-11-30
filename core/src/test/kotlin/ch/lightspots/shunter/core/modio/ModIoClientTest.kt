@@ -3,6 +3,7 @@ package ch.lightspots.shunter.core.modio
 import ch.lightspots.shunter.core.ModManager
 import ch.lightspots.shunter.core.TestFiles
 import ch.lightspots.shunter.core.net.HttpDownloader
+import ch.lightspots.shunter.core.parseJsonText
 import ch.lightspots.shunter.core.paths.AppDirs
 import ch.lightspots.shunter.core.paths.GamePaths
 import com.sun.net.httpserver.HttpExchange
@@ -167,6 +168,13 @@ class ModIoClientTest {
         val params = requests.single().params
         assertEquals("Brücke Bahn", params["_q"])
         assertEquals("10", params["_limit"])
+    }
+
+    @Test
+    fun `a blank logo thumbnail falls back to the original`() {
+        val json = parseJsonText("""{"id": 7, "name": "M", "logo": {"thumb_320x180": "", "original": "https://example.invalid/o.png"}}""")
+
+        assertEquals("https://example.invalid/o.png", ModIoParser.mod(json)?.logoUrl)
     }
 
     @Test

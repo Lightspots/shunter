@@ -97,30 +97,39 @@ fun AppButton(
     height: Dp = 40.dp,
 ) {
     val c = colors
-    val (bg, fg, border) = when (style) {
-        ButtonStyle.PRIMARY -> Triple(c.primary, c.onPrimary, null)
-        ButtonStyle.SECONDARY -> Triple(c.surface, c.text, c.inputBorder)
-        ButtonStyle.DANGER -> Triple(c.surface, c.danger, c.dangerBorder)
-        ButtonStyle.QUIET -> Triple(Color.Transparent, c.textMuted, null)
+    val (bg, fg, border) = when {
+        // Disabled: grey, but the label stays readable (about 5:1 in both themes)
+        !enabled && style == ButtonStyle.PRIMARY -> Triple(c.neutral.bg, c.textMuted, null)
+
+        !enabled && style == ButtonStyle.QUIET -> Triple(Color.Transparent, c.textMuted, null)
+
+        !enabled -> Triple(c.surface, c.textMuted, c.border)
+
+        style == ButtonStyle.PRIMARY -> Triple(c.primary, c.onPrimary, null)
+
+        style == ButtonStyle.SECONDARY -> Triple(c.surface, c.text, c.inputBorder)
+
+        style == ButtonStyle.DANGER -> Triple(c.surface, c.danger, c.dangerBorder)
+
+        else -> Triple(Color.Transparent, c.textMuted, null)
     }
-    val alpha = if (enabled) 1f else 0.45f
     Row(
         modifier
             .heightIn(min = height)
             .clip(ControlShape)
-            .background(bg.copy(alpha = bg.alpha * alpha))
-            .then(if (border != null) Modifier.border(1.dp, border.copy(alpha = alpha), ControlShape) else Modifier)
+            .background(bg)
+            .then(if (border != null) Modifier.border(1.dp, border, ControlShape) else Modifier)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default)
             .padding(horizontal = if (style == ButtonStyle.QUIET) 10.dp else 16.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
     ) {
-        if (icon != null) Icon(icon, null, Modifier.size(16.dp), tint = fg.copy(alpha = alpha))
+        if (icon != null) Icon(icon, null, Modifier.size(16.dp), tint = fg)
         Text(
             text,
             style = Type.body.copy(fontWeight = FontWeight.SemiBold, fontSize = if (style == ButtonStyle.QUIET) 13.sp else 14.sp),
-            color = fg.copy(alpha = alpha),
+            color = fg,
             maxLines = 1,
         )
     }

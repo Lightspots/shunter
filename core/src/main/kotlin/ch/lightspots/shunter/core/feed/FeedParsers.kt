@@ -41,7 +41,8 @@ object TfnetFeedParser {
             files = listOfNotNull(latest),
             dependencies = json["dependencies"].arr().map(::parseDependency),
             tags = json["tags"].arr().mapNotNull { it.str() },
-            imageUrl = (json["images"]["preview"].str() ?: json["images"]["large"].str())?.takeIf { it.isNotBlank() },
+            imageUrl = json["images"]["preview"].str()?.takeIf { it.isNotBlank() }
+                ?: json["images"]["large"].str()?.takeIf { it.isNotBlank() },
         )
     }
 

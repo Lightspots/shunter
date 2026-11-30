@@ -6,6 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -121,36 +122,44 @@ fun LibraryScreen(model: AppModel) {
             }
         }
 
-        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-            Panel(Modifier.weight(1f)) {
-                TableRow(header = true) {
-                    Box(Modifier.width(40.dp))
-                    HeaderText("Mod", Modifier.weight(1f))
-                    HeaderText("Location", Modifier.width(92.dp))
-                    HeaderText("Revision", Modifier.width(72.dp))
-                    HeaderText("Status", Modifier.width(170.dp))
-                }
-                Divider()
-                if (shown.isEmpty()) {
-                    Text(
-                        when {
-                            model.scanning -> "Scanning the mod folders…"
-                            library.mods.isEmpty() -> "No mods found. Install one from Browse or from an archive."
-                            else -> "No mod matches the filter."
-                        },
-                        Modifier.padding(20.dp),
-                        style = Type.body,
-                        color = colors.textMuted,
-                    )
-                }
-                LazyColumn {
-                    items(shown, key = { it.folder.toString() }) { mod ->
-                        ModRow(model, library, mod, mod == selected) { model.selectedFolder = mod.folder }
+        BoxWithConstraints(Modifier.weight(1f)) {
+            // Near the minimum window width the details get narrower and the table drops its Location and Revision
+            // columns (the location moves under the name), so the mod name keeps its room
+            val detailsWidth = if (maxWidth < 900.dp) 300.dp else 340.dp
+            val compact = selected != null && maxWidth - detailsWidth - 20.dp < 600.dp
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                Panel(Modifier.weight(1f)) {
+                    TableRow(header = true) {
+                        Box(Modifier.width(40.dp))
+                        HeaderText("Mod", Modifier.weight(1f))
+                        if (!compact) {
+                            HeaderText("Location", Modifier.width(92.dp))
+                            HeaderText("Revision", Modifier.width(72.dp))
+                        }
+                        HeaderText("Status", Modifier.width(if (compact) 150.dp else 170.dp))
+                    }
+                    Divider()
+                    if (shown.isEmpty()) {
+                        Text(
+                            when {
+                                model.scanning -> "Scanning the mod folders…"
+                                library.mods.isEmpty() -> "No mods found. Install one from Browse or from an archive."
+                                else -> "No mod matches the filter."
+                            },
+                            Modifier.padding(20.dp),
+                            style = Type.body,
+                            color = colors.textMuted,
+                        )
+                    }
+                    LazyColumn {
+                        items(shown, key = { it.folder.toString() }) { mod ->
+                            ModRow(model, library, mod, mod == selected, compact) { model.selectedFolder = mod.folder }
+                        }
                     }
                 }
-            }
-            if (selected != null) {
-                ModDetails(model, library, selected, onRemove = { removing = it }, modifier = Modifier.width(340.dp))
+                if (selected != null) {
+                    ModDetails(model, library, selected, onRemove = { removing = it }, modifier = Modifier.width(detailsWidth))
+                }
             }
         }
     }
@@ -196,7 +205,7 @@ private fun HeaderText(text: String, modifier: Modifier) {
 }
 
 @Composable
-private fun ModRow(model: AppModel, library: LibraryData, mod: InstalledMod, isSelected: Boolean, onClick: () -> Unit) {
+private fun ModRow(model: AppModel, library: LibraryData, mod: InstalledMod, isSelected: Boolean, compact: Boolean, onClick: () -> Unit) {
     val c = colors
     val status = library.status(mod)
     val name = library.displayName(mod, model.language)
@@ -217,11 +226,19 @@ private fun ModRow(model: AppModel, library: LibraryData, mod: InstalledMod, isS
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Text(mod.folderName, style = Type.mono, color = c.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    if (compact) "${mod.location.label} · ${mod.folderName}" else mod.folderName,
+                    style = Type.mono,
+                    color = c.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
-            Box(Modifier.width(92.dp)) { Badge(mod.location.label, mod.location.tone()) }
-            Text(mod.manifest?.revision?.toString() ?: "–", Modifier.width(72.dp), style = Type.body, color = c.textSecondary)
-            Box(Modifier.width(170.dp)) { Badge(status.label, status.kind.tone(), pill = false) }
+            if (!compact) {
+                Box(Modifier.width(92.dp)) { Badge(mod.location.label, mod.location.tone()) }
+                Text(mod.manifest?.revision?.toString() ?: "–", Modifier.width(72.dp), style = Type.body, color = c.textSecondary)
+            }
+            Box(Modifier.width(if (compact) 150.dp else 170.dp)) { Badge(status.label, status.kind.tone(), pill = false) }
         }
         Divider()
     }
@@ -330,7 +347,7 @@ private fun LargePreview(name: String, image: ImageBitmap?, tone: Tone) {
 @Composable
 private fun rememberModImage(model: AppModel, library: LibraryData, mod: InstalledMod, maxWidth: Int): ImageBitmap? {
     val logo = if (mod.location == ModLocation.MOD_IO && mod.metadata == null) library.modIo?.subscriptionOf(mod)?.logoUrl else null
-    val local = rememberLocalImage(if (logo == null) mod.previewImage else null, maxWidth)
+    val local = rememberLocalImage(if (logo == null) mod.previewImage else null, maxWidth, model.previewGeneration)
     val remote = rememberRemoteImage(logo, model.manager.images, maxWidth)
     return local ?: remote
 }

@@ -62,7 +62,8 @@ internal object ModIoParser {
             fileSize = file["filesize"].long(),
             subscribers = json["stats"]["subscribers_total"].long(),
             tags = json["tags"].arr().mapNotNull { it["name"].str() },
-            logoUrl = (json["logo"]["thumb_320x180"].str() ?: json["logo"]["original"].str())?.takeIf { it.isNotBlank() },
+            logoUrl = json["logo"]["thumb_320x180"].str()?.takeIf { it.isNotBlank() }
+                ?: json["logo"]["original"].str()?.takeIf { it.isNotBlank() },
         )
     }
 

@@ -1,6 +1,7 @@
 package ch.lightspots.shunter.app
 
 import ch.lightspots.shunter.core.mod.ModReference
+import java.time.DateTimeException
 import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
@@ -21,7 +22,14 @@ fun humanSize(bytes: Long?): String? {
 
 private val DATE = DateTimeFormatter.ofPattern("yyyy-MM-dd").withZone(ZoneId.systemDefault())
 
-fun date(epochSeconds: Long?): String? = epochSeconds?.let { DATE.format(Instant.ofEpochSecond(it)) }
+/** The day of [epochSeconds]; null for none or a value out of range (feeds are not always sane). */
+fun date(epochSeconds: Long?): String? = epochSeconds?.let {
+    try {
+        DATE.format(Instant.ofEpochSecond(it))
+    } catch (_: DateTimeException) {
+        null
+    }
+}
 
 /** "12 min ago" style age of [instant]. */
 fun ago(instant: Instant, now: Instant = Instant.now()): String {

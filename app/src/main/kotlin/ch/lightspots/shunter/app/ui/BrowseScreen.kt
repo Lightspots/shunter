@@ -243,7 +243,11 @@ private fun FeedRow(model: AppModel, mod: RemoteMod) {
                 val isUpdate = mod.ref in library.updateRefs
                 AppButton(
                     if (isUpdate) "Update" else "Install",
-                    { model.install(mod) },
+                    {
+                        // An update replaces only the folders that have one, not changed siblings of the same entry
+                        val files = library.updates.filter { it.remote.ref == mod.ref }.map { it.file }.distinct()
+                        if (isUpdate) model.install(mod, files) else model.install(mod)
+                    },
                     Modifier.widthIn(min = 120.dp),
                     style = ButtonStyle.PRIMARY,
                     enabled = model.canInstall && mod.files.isNotEmpty(),

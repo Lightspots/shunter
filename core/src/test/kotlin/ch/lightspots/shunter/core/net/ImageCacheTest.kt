@@ -54,6 +54,12 @@ class ImageCacheTest {
             exchange.sendResponseHeaders(200, body.size.toLong())
             exchange.responseBody.use { it.write(body) }
         }
+        server.createContext("/chunked.png") { exchange ->
+            // Length 0 means chunked: no Content-Length, so only the check while reading applies
+            exchange.responseHeaders.add("Content-Type", "image/png")
+            exchange.sendResponseHeaders(200, 0)
+            exchange.responseBody.use { it.write(picture) }
+        }
         server.start()
     }
 
@@ -92,6 +98,12 @@ class ImageCacheTest {
     fun `refuses web pages and pictures that are too large`() = runBlocking {
         assertNull(cache().get("$baseUrl/page"))
         assertNull(cache(maxBytes = 999).get("$baseUrl/a.png"))
+        assertFalse(tmp.resolve("images").exists() && tmp.resolve("images").toFile().list()!!.isNotEmpty())
+    }
+
+    @Test
+    fun `refuses pictures without a declared length that are too large`() = runBlocking {
+        assertNull(cache(maxBytes = 999).get("$baseUrl/chunked.png"))
         assertFalse(tmp.resolve("images").exists() && tmp.resolve("images").toFile().list()!!.isNotEmpty())
     }
 

@@ -34,6 +34,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -41,6 +42,8 @@ import kotlinx.coroutines.withContext
 import java.nio.file.Path
 import java.time.Duration
 import java.time.Instant
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.io.path.name
 
 private val logger = KotlinLogging.logger {}
@@ -151,6 +154,19 @@ class AppModel(
     private val installLock = Mutex()
     private var libraryJob: Job? = null
 
+    /** Counts scans, so only the latest one ends the scanning state. */
+    private var scanGeneration = 0
+
+    /** Changes with every modwerkstatt.com sign-in or sign-out; a mod list loaded before belongs to the old state. */
+    private var modwerkstattGeneration = 0
+
+    /** Theme saves run in the order the user chose them. */
+    private val themeLock = Mutex()
+
+    /** Changes with every rescan, so pictures shown are read again. */
+    var previewGeneration by mutableStateOf(0)
+        private set
+
     val canInstall: Boolean get() = manager.gamePaths.localMods != null
 
     val feedsFetchedAt: Instant? get() = feeds.values.minOfOrNull { it.fetchedAt }
@@ -175,13 +191,14 @@ class AppModel(
 
     fun updateTheme(choice: ThemeChoice) {
         theme = choice
-        scope.launch(Dispatchers.IO) { settings.updateTheme(choice) }
+        scope.launch { themeLock.withLock { withContext(Dispatchers.IO) { settings.updateTheme(choice) } } }
     }
 
     // ---- Library ----
 
     fun rescan() {
         Previews.clear()
+        previewGeneration++
         scope.launch {
             refreshLibrary()
             loadModIoSubscriptions()
@@ -190,6 +207,7 @@ class AppModel(
 
     private suspend fun refreshLibrary() {
         libraryJob?.cancel()
+        val generation = ++scanGeneration
         val job = scope.launch {
             scanning = true
             try {
@@ -202,7 +220,7 @@ class AppModel(
                 logger.error(e) { "Could not scan the mod folders" }
                 showError("Could not scan the mod folders: ${e.readableMessage()}")
             } finally {
-                scanning = false
+                if (generation == scanGeneration) scanning = false
             }
         }
         libraryJob = job
@@ -220,6 +238,7 @@ class AppModel(
             changedOutside = if (local != null) manager.changedOutside() else emptyList(),
             missing = manager.missingDependencies(mods, mods),
             duplicates = manager.duplicateModIds(mods),
+            checkedSources = feeds.map { it.source }.toSet(),
         )
     }
 
@@ -259,6 +278,8 @@ class AppModel(
             } catch (e: Exception) {
                 logger.error(e) { "Could not install $archive" }
                 showError("Could not install ${archive.name}: ${e.readableMessage()}")
+                // Mods of the archive installed before the failure stay
+                refreshLibrary()
             } finally {
                 operations.remove(key)
             }
@@ -277,6 +298,7 @@ class AppModel(
     private suspend fun loadFeeds(force: Boolean, sources: Collection<FeedSource> = FeedSource.entries) {
         feedsLoading = true
         val maxAge = if (force) Duration.ZERO else Duration.ofHours(1)
+        val modwerkstattAtStart = modwerkstattGeneration
         try {
             val results = coroutineScope {
                 sources.map { source -> async { source to loadFeed(source, maxAge) } }.awaitAll()
@@ -284,6 +306,8 @@ class AppModel(
             val newFeeds = feeds.toMutableMap()
             val newIssues = feedIssues.toMutableMap()
             for ((source, outcome) in results) {
+                // Loaded signed in and signed out meanwhile (or the other way round): drop it
+                if (source == FeedSource.MODWERKSTATT && modwerkstattGeneration != modwerkstattAtStart) continue
                 outcome.result?.let { newFeeds[source] = it }
                 if (outcome.issue != null) newIssues[source] = outcome.issue else newIssues.remove(source)
             }
@@ -342,10 +366,13 @@ class AppModel(
                 afterInstall(remote.name, installed)
             } catch (e: CancellationException) {
                 logger.info { "Cancelled installing ${remote.ref}" }
+                // Files installed before the cancel stay; this coroutine is cancelled, so refresh in a new one
+                scope.launch { refreshLibrary() }
                 throw e
             } catch (e: Exception) {
                 logger.error(e) { "Could not install ${remote.ref}" }
                 showError("Could not install ${remote.name}: ${e.readableMessage()}")
+                refreshLibrary()
             } finally {
                 operations.remove(key)
             }
@@ -361,12 +388,26 @@ class AppModel(
         if (remote == null) showError("$ref is not in the mod list of the site any more.") else install(remote)
     }
 
-    private fun progressOf(op: Operation) = DownloadProgress { downloaded, total ->
-        // Called on an IO thread; Compose state may be written from any thread
-        op.downloaded = downloaded
-        if (total != null) op.total = total
-        val expected = total ?: op.total
-        if (expected != null && downloaded >= expected) op.phase = Phase.INSTALLING
+    /**
+     * Progress arrives on an IO thread, many times a second. Only the latest values are kept and handed to the UI
+     * thread, one update at a time.
+     */
+    private fun progressOf(op: Operation): DownloadProgress {
+        val latest = AtomicReference<Pair<Long, Long?>>()
+        val pending = AtomicBoolean(false)
+        return DownloadProgress { downloaded, total ->
+            latest.set(downloaded to total)
+            if (pending.compareAndSet(false, true)) {
+                scope.launch(Dispatchers.Main) {
+                    pending.set(false)
+                    val (d, t) = latest.get()
+                    op.downloaded = d
+                    if (t != null) op.total = t
+                    val expected = t ?: op.total
+                    if (expected != null && d >= expected) op.phase = Phase.INSTALLING
+                }
+            }
+        }
     }
 
     private suspend fun afterInstall(name: String, installed: List<InstalledFolder>) {
@@ -389,19 +430,22 @@ class AppModel(
             modIoIssue = null
             return
         }
+        // Signed out or in as someone else meanwhile: the answer belongs to the old account
+        val login = modIoLogin
         try {
             val subscriptions = manager.modIoSubscriptions(language, library.modIoMods())
                 ?: return
+            if (modIoLogin !== login) return
             library = library.copy(modIo = ModIoSubscriptions(subscriptions.subscribed, library.modIoMods()))
             modIoIssue = null
         } catch (e: CancellationException) {
             throw e
         } catch (e: ModIoAuthException) {
             logger.warn(e) { "Could not load mod.io subscriptions" }
-            modIoIssue = "${e.message} Sign in to mod.io again in Settings."
+            if (modIoLogin === login) modIoIssue = "${e.message} Sign in to mod.io again in Settings."
         } catch (e: Exception) {
             logger.warn(e) { "Could not load mod.io subscriptions" }
-            modIoIssue = e.readableMessage()
+            if (modIoLogin === login) modIoIssue = e.readableMessage()
         }
     }
 
@@ -413,9 +457,11 @@ class AppModel(
             modIoResultsTotal = 0
             return
         }
+        val login = modIoLogin
         modIoSearching = true
         try {
             val page = client.searchMods(query.ifBlank { null }, limit = 100)
+            if (modIoLogin !== login) return
             modIoResults = page.mods
             modIoResultsTotal = page.total
             modIoSearchError = null
@@ -423,6 +469,9 @@ class AppModel(
             throw e
         } catch (e: Exception) {
             logger.warn(e) { "mod.io search failed" }
+            // The results of the previous query do not match this one
+            modIoResults = emptyList()
+            modIoResultsTotal = 0
             modIoSearchError = if (e is ModIoAuthException) "${e.message} Sign in again in Settings." else e.readableMessage()
         } finally {
             modIoSearching = false
@@ -487,7 +536,18 @@ class AppModel(
 
     fun modIoSignOut() {
         scope.launch {
-            withContext(Dispatchers.IO) { manager.modIoLogout() }
+            try {
+                withContext(Dispatchers.IO) { manager.modIoLogout() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logger.error(e) { "Could not delete the mod.io token" }
+                showError(
+                    "Could not delete the mod.io token (${e.readableMessage()}). You are still signed in. " +
+                        "Delete ${manager.modIoLogins.file} by hand, or revoke the token on mod.io.",
+                )
+                return@launch
+            }
             modIoLogin = null
             modIoResults = emptyList()
             loadModIoSubscriptions()
@@ -505,7 +565,9 @@ class AppModel(
             throw e
         } catch (e: ModwerkstattAuthException) {
             logger.info { "modwerkstatt.com sign-in no longer valid: ${e.message}" }
+            modwerkstattGeneration++
             modwerkstattLogin = null
+            feeds = feeds - FeedSource.MODWERKSTATT
             showError("${e.message} Sign in again in Settings to see mods that are not public yet.")
             loadFeeds(force = true, listOf(FeedSource.MODWERKSTATT))
         } catch (e: Exception) {
@@ -529,6 +591,7 @@ class AppModel(
         val email = modwerkstattCodeSentTo ?: return "Ask for a code first."
         return try {
             val login = manager.modwerkstattConfirm(email, code.trim())
+            modwerkstattGeneration++
             modwerkstattLogin = login
             modwerkstattCodeSentTo = null
             showInfo("Signed in to modwerkstatt.com${login.name?.let { " as $it" }.orEmpty()}.")
@@ -553,7 +616,10 @@ class AppModel(
                 showError("Could not sign out of modwerkstatt.com: ${e.readableMessage()}")
                 return@launch
             }
+            modwerkstattGeneration++
             modwerkstattLogin = null
+            // Its mod list held mods that are not public; it must not stay when the public one cannot be loaded
+            feeds = feeds - FeedSource.MODWERKSTATT
             showInfo(
                 when (result) {
                     ModwerkstattLogoutResult.FORGOTTEN_LOCALLY ->
@@ -588,10 +654,20 @@ class AppModel(
     }
 
     fun openFolder(path: Path) {
-        if (!Launcher.openFolder(path)) showError("Could not open $path. Is xdg-open installed?")
+        Launcher.openFolder(path) { scope.launch(Dispatchers.Main) { showError("Could not open $path. Is xdg-open installed?") } }
     }
 
     fun openUrl(url: String) {
-        if (!Launcher.openUrl(url)) showError("Could not open $url.")
+        Launcher.openUrl(url) { scope.launch(Dispatchers.Main) { showError("Could not open $url.") } }
+    }
+
+    /**
+     * Before the app exits: cancels downloads and waits for running installs to finish, so no mod folder is left
+     * half moved or without its install record.
+     */
+    suspend fun shutdown() {
+        val jobs = operations.values.mapNotNull { it.job }
+        operations.values.forEach { if (it.phase == Phase.WAITING || it.phase == Phase.DOWNLOADING) it.cancel() }
+        jobs.joinAll()
     }
 }

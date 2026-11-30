@@ -75,6 +75,7 @@ class LibraryDataTest {
         val data = LibraryData(
             mods = listOf(fromFeed, fromArchive, byHand),
             records = mapOf("a" to record("a"), "b" to record("b", source = null)),
+            checkedSources = setOf(FeedSource.TFNET),
         )
 
         assertEquals("Up to date", data.status(fromFeed).label)
@@ -90,6 +91,7 @@ class LibraryDataTest {
         val data = LibraryData(
             mods = listOf(loco),
             records = mapOf("loco" to record("loco")),
+            updates = listOf(update("loco")),
             changedOutside = listOf(ChangedOutside(record("loco"), loco)),
         )
 
@@ -101,9 +103,30 @@ class LibraryDataTest {
 
     @Test
     fun `a removed folder can be installed again`() {
-        val data = LibraryData(changedOutside = listOf(ChangedOutside(record("gone"), null)))
+        val data = LibraryData(records = mapOf("gone" to record("gone")), changedOutside = listOf(ChangedOutside(record("gone"), null)))
 
         assertEquals(ProblemAction.Reinstall("tfnet:8126"), data.problems().single().action)
+        assertTrue("tfnet:8126" !in data.installedRefs, "Browse offers to install it again")
+    }
+
+    @Test
+    fun `mods of a site whose list is not loaded are not called up to date`() {
+        val loco = mod("loco")
+        val data = LibraryData(mods = listOf(loco), records = mapOf("loco" to record("loco")))
+
+        assertEquals("Not checked", data.status(loco).label)
+    }
+
+    @Test
+    fun `an update without size or checksum says it cannot be checked`() {
+        val loco = mod("loco")
+        val unchecked = update("loco").let { it.copy(file = it.file.copy(size = null, sha256 = null)) }
+        val data = LibraryData(mods = listOf(loco), records = mapOf("loco" to record("loco")), updates = listOf(unchecked))
+
+        assertEquals(
+            "Version 1.3 is available on transportfever.net (the site publishes no size or checksum to check it against).",
+            data.status(loco).note,
+        )
     }
 
     @Test

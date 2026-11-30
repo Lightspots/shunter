@@ -11,7 +11,8 @@ class FormatTest {
     fun `sizes use decimal units`() {
         assertEquals(null, humanSize(null))
         assertEquals("999 B", humanSize(999))
-        assertEquals("14.2 MB", humanSize(14_200_000))
+        // Formatted for the user's locale (14,2 MB in German)
+        assertEquals("%.1f MB".format(14.2), humanSize(14_200_000))
     }
 
     @Test

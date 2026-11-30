@@ -15,12 +15,15 @@ import java.util.concurrent.ConcurrentHashMap
 /** Where pictures from the sites ended up, so rows scrolled back into view show them at once. */
 private val remoteFiles = ConcurrentHashMap<String, Path>()
 
-/** The picture in [path] (a mod's `_metadata/0.png`), scaled to [maxWidth]; null while loading or when there is none. */
+/**
+ * The picture in [path] (a mod's `_metadata/0.png`), scaled to [maxWidth]; null while loading or when there is none.
+ * A new [generation] (each rescan) reads it again.
+ */
 @Composable
-fun rememberLocalImage(path: Path?, maxWidth: Int): ImageBitmap? {
+fun rememberLocalImage(path: Path?, maxWidth: Int, generation: Int): ImageBitmap? {
     // Keyed by the path: another mod must not show the previous mod's picture
-    val state = remember(path, maxWidth) { mutableStateOf(path?.let { Previews.cached(it, maxWidth) }) }
-    LaunchedEffect(path, maxWidth) {
+    val state = remember(path, maxWidth, generation) { mutableStateOf(path?.let { Previews.cached(it, maxWidth) }) }
+    LaunchedEffect(path, maxWidth, generation) {
         if (path != null && state.value == null) state.value = withContext(Dispatchers.IO) { Previews.load(path, maxWidth) }
     }
     return state.value

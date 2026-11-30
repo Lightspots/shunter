@@ -51,7 +51,8 @@ class FeedParsersTest {
                         "sha256": "b1a006843a50975a4c46a409d419c32c66bf5cff5ce02eaca04caf676a058a48"
                     }
                 },
-                { "entry_id": 1, "name": "No file yet", "latest_file": null, "dependencies": [] },
+                { "entry_id": 1, "name": "No file yet", "latest_file": null, "dependencies": [],
+                  "images": { "preview": "", "large": "https://www.transportfever.net/filebase/images/preview/1/upload-b.png" } },
                 { "name": "No id, skipped" }
             ]
         }
@@ -81,6 +82,11 @@ class FeedParsersTest {
         assertEquals("https://example.org/mod", external.pageUrl)
 
         assertTrue(mods[1].files.isEmpty())
+        assertEquals(
+            "https://www.transportfever.net/filebase/images/preview/1/upload-b.png",
+            mods[1].imageUrl,
+            "a blank preview falls back",
+        )
     }
 
     @Test

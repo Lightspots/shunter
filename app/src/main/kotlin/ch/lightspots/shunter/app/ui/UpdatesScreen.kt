@@ -67,7 +67,14 @@ fun UpdatesScreen(model: AppModel) {
                 Text(
                     when {
                         model.feeds.isEmpty() && model.feedsLoading -> "Loading the mod lists…"
+
                         model.feeds.isEmpty() -> "The mod lists could not be loaded, so updates are unknown."
+
+                        model.feedIssues.keys.any { it !in model.feeds } ->
+                            "No updates found, but the list of " +
+                                model.feedIssues.keys.filter { it !in model.feeds }.joinToString(" and ") { it.label } +
+                                " could not be loaded, so its mods were not checked."
+
                         else -> "All mods installed with Shunter are up to date."
                     },
                     style = Type.body,

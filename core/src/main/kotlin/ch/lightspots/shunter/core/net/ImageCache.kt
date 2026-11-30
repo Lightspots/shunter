@@ -51,11 +51,11 @@ class ImageCache(
         return locks.computeIfAbsent(url) { Mutex() }.withLock {
             if (withContext(Dispatchers.IO) { file.isRegularFile() }) return@withLock file
             if (url in failed) return@withLock null
+            val part = file.resolveSibling("${file.fileName}.part")
             try {
                 val bytes = parallel.withPermit { http.fetchBytes(url, maxBytes) }
                 withContext(Dispatchers.IO) {
                     dir.createDirectories()
-                    val part = file.resolveSibling("${file.fileName}.part")
                     part.writeBytes(bytes)
                     part.moveTo(file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
                 }
@@ -64,6 +64,7 @@ class ImageCache(
                 throw e
             } catch (e: Exception) {
                 logger.debug { "No preview picture from ${redactUrl(url)}: ${e.message}" }
+                withContext(Dispatchers.IO) { runCatching { part.deleteIfExists() } }
                 failed += url
                 null
             }

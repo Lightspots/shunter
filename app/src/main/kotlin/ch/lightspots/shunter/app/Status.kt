@@ -26,13 +26,17 @@ data class LibraryData(
     val duplicates: Map<String, List<InstalledMod>> = emptyMap(),
     /** Null when not signed in to mod.io or the subscriptions could not be loaded. */
     val modIo: ModIoSubscriptions? = null,
+    /** Sites whose mod list was loaded, so their mods were checked for updates. */
+    val checkedSources: Set<FeedSource> = emptySet(),
 ) {
     private val updatesByFolder = updates.associateBy { it.record.folderName }
     private val changedFolders = changedOutside.map { it.record.folderName }.toSet()
     private val missingByFolder = missing.groupBy { it.mod.folder }
 
-    /** Feed references (`tfnet:8126`) of mods installed with Shunter. */
-    val installedRefs: Set<String> = records.values.mapNotNull { it.origin.ref }.toSet()
+    /** Feed references (`tfnet:8126`) of mods installed with Shunter whose folder is still there. */
+    val installedRefs: Set<String> = changedOutside.filter { it.current == null }.map { it.record.folderName }.toSet().let { removed ->
+        records.values.filter { it.folderName !in removed }.mapNotNull { it.origin.ref }.toSet()
+    }
 
     val updateRefs: Set<String> = updates.map { it.remote.ref }.toSet()
 
@@ -75,7 +79,11 @@ data class LibraryData(
         updateFor(mod)?.let { u ->
             val site = u.remote.source.label
             val size = humanSize(u.file.size)?.let { "$it, " }.orEmpty()
-            val check = if (u.file.sha256 != null) "checksum verified on download" else "size checked on download"
+            val check = when {
+                u.file.sha256 != null -> "checksum verified on download"
+                u.file.size != null -> "size checked on download"
+                else -> "the site publishes no size or checksum to check it against"
+            }
             return ModStatus(
                 StatusKind.UPDATE,
                 "Update ${installedVersion(u)} → ${newVersion(u)}",
@@ -98,8 +106,16 @@ data class LibraryData(
             ModLocation.STAGING -> ModStatus(StatusKind.OK, "Own mod")
 
             ModLocation.LOCAL -> when {
-                record?.origin?.source != null -> ModStatus(StatusKind.OK, "Up to date")
+                record?.origin?.source?.let { it in checkedSources } == true -> ModStatus(StatusKind.OK, "Up to date")
+
+                record?.origin?.source != null -> ModStatus(
+                    StatusKind.OK,
+                    "Not checked",
+                    "The ${record.origin.source!!.label} mod list is not loaded, so whether there is an update is unknown.",
+                )
+
                 record != null -> ModStatus(StatusKind.OK, "From archive")
+
                 else -> ModStatus(StatusKind.OK, "Added by hand")
             }
         }
