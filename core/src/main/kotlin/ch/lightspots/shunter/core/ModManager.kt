@@ -126,16 +126,15 @@ class ModManager(
      * Installs the file of [update]. Other mod folders in the same archive that were changed outside shunter are
      * left alone, as [availableUpdates] leaves them out.
      */
-    suspend fun installUpdate(update: AvailableUpdate, progress: DownloadProgress? = null): List<InstalledFolder> {
-        val changed = withContext(Dispatchers.IO) { changedOutside().filter { it.current != null }.map { it.record.folderName }.toSet() }
-        return installRemoteFile(update.remote, update.file, progress, skipFolders = changed)
-    }
+    suspend fun installUpdate(update: AvailableUpdate, progress: DownloadProgress? = null): List<InstalledFolder> =
+        installRemoteFile(update.remote, update.file, progress, keepChangedFolders = true)
 
     suspend fun installRemoteFile(
         mod: RemoteMod,
         file: RemoteFile,
         progress: DownloadProgress? = null,
-        skipFolders: Set<String> = emptySet(),
+        /** Leave folders changed by hand alone, see [ModInstaller.install]. */
+        keepChangedFolders: Boolean = false,
     ): List<InstalledFolder> = withContext(Dispatchers.IO) {
         val archive = appDirs.ensureCreated().downloads.resolve(downloadFileName(mod, file))
         val headers = if (mod.source == FeedSource.MODWERKSTATT) modwerkstattHeaders(file.downloadUrl) else emptyMap()
@@ -148,7 +147,7 @@ class ModManager(
             remoteChangedAt = file.changedAt,
             version = mod.version,
         )
-        installer.install(archive, modsDir, origin, sha256, skipFolders)
+        installer.install(archive, modsDir, origin, sha256, keepChangedFolders)
     }
 
     fun uninstall(folderName: String): Path = installer.uninstall(modsDir, folderName)
@@ -282,7 +281,7 @@ class ModManager(
         val folder = modsDir.resolve(record.folderName)
         if (!folder.isDirectory()) return@mapNotNull ChangedOutside(record, null)
         val current = ModScanner.read(folder, ModLocation.LOCAL)
-        if (current.modId == record.modId && current.manifest?.revision == record.revision) null else ChangedOutside(record, current)
+        if (record.matches(current)) null else ChangedOutside(record, current)
     }
 
     /** Required `mod.json` dependencies of [mods] that no mod in [available] satisfies. */
