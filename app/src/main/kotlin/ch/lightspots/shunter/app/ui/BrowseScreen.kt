@@ -244,9 +244,8 @@ private fun FeedRow(model: AppModel, mod: RemoteMod) {
                 AppButton(
                     if (isUpdate) "Update" else "Install",
                     {
-                        // An update replaces only the folders that have one, not changed siblings of the same entry
-                        val files = library.updates.filter { it.remote.ref == mod.ref }.map { it.file }.distinct()
-                        if (isUpdate) model.install(mod, files) else model.install(mod)
+                        // An update replaces only the folders that have one, not those changed by hand
+                        if (isUpdate) model.updateEntry(library.updates.filter { it.remote.ref == mod.ref }) else model.install(mod)
                     },
                     Modifier.widthIn(min = 120.dp),
                     style = ButtonStyle.PRIMARY,
@@ -255,6 +254,7 @@ private fun FeedRow(model: AppModel, mod: RemoteMod) {
                 Hint(
                     when {
                         mod.files.isEmpty() -> "No file on ${mod.source.label} yet"
+                        model.closing -> "Shunter is closing"
                         !model.canInstall -> "The game’s mod folder was not found"
                         isUpdate -> "The current version goes to the backups first"
                         mod.source == FeedSource.MODWERKSTATT -> "No checksum on this site, size is checked"

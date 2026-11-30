@@ -93,6 +93,9 @@ object Launcher {
 object Previews {
     private const val MAX_ENTRIES = 400
 
+    /** Counts [clear] calls; guarded by `cache`. */
+    private var clears = 0
+
     /** Larger pictures are not decoded: a small compressed file can unpack to gigabytes (8K × 5K is 40 M pixels). */
     private const val MAX_PIXELS = 40_000_000L
     private val cache = object : LinkedHashMap<Pair<Path, Int>, ImageBitmap?>(64, 0.75f, true) {
@@ -104,18 +107,25 @@ object Previews {
     /** Reads and scales the image; blocking, call it off the UI thread. Null when there is none or it is broken. */
     fun load(path: Path, maxWidth: Int): ImageBitmap? {
         val key = path to maxWidth
-        synchronized(cache) { if (cache.containsKey(key)) return cache[key] }
+        val startedIn = synchronized(cache) {
+            if (cache.containsKey(key)) return cache[key]
+            clears
+        }
         val bitmap = try {
             if (path.isRegularFile()) decode(path.readBytes(), maxWidth) else null
         } catch (e: Exception) {
             logger.debug(e) { "Cannot read preview $path" }
             null
         }
-        synchronized(cache) { cache[key] = bitmap }
+        // A load that started before a clear (a rescan) may have read the old picture; it must not refill the cache
+        synchronized(cache) { if (clears == startedIn) cache[key] = bitmap }
         return bitmap
     }
 
-    fun clear() = synchronized(cache) { cache.clear() }
+    fun clear() = synchronized(cache) {
+        cache.clear()
+        clears++
+    }
 
     /** Reads the size from the header first and decodes only pictures up to [MAX_PIXELS]. */
     internal fun decode(bytes: ByteArray, maxWidth: Int): ImageBitmap? {

@@ -448,8 +448,9 @@ class UpdateCommand : ManagerCommand("update") {
 
         updates.forEach { echo("${it.record.folderName}: ${it.file.fileName} (${humanSize(it.file.size)})") }
         if (!confirm("Install ${updates.size} update(s)?", yes)) return
-        for (u in updates) {
-            printInstalled(withDownloadBars { newBar -> manager.installRemoteFile(u.remote, u.file, newBar(u.file.fileName)) })
+        // Folders from one archive share its file; installing it once updates all of them
+        for (u in updates.distinctBy { it.remote.ref to it.file.id }) {
+            printInstalled(withDownloadBars { newBar -> manager.installUpdate(u, newBar(u.file.fileName)) })
         }
     }
 }

@@ -167,7 +167,11 @@ class AppModel(
     var previewGeneration by mutableStateOf(0)
         private set
 
-    val canInstall: Boolean get() = manager.gamePaths.localMods != null
+    /** Set when the window is closing: no new installs start, running ones are waited for. */
+    var closing by mutableStateOf(false)
+        private set
+
+    val canInstall: Boolean get() = manager.gamePaths.localMods != null && !closing
 
     val feedsFetchedAt: Instant? get() = feeds.values.minOfOrNull { it.fetchedAt }
 
@@ -263,7 +267,7 @@ class AppModel(
 
     fun installArchive(archive: Path) {
         val key = "archive:$archive"
-        if (key in operations) return
+        if (key in operations || refuseWhileClosing()) return
         val op = Operation(key, archive.name)
         operations[key] = op
         op.job = scope.launch {
@@ -344,9 +348,37 @@ class AppModel(
         return feeds[source]?.mods?.firstOrNull { it.id == ref.substringAfter(':') }
     }
 
-    fun install(remote: RemoteMod, files: List<RemoteFile> = remote.files) {
+    fun install(remote: RemoteMod, files: List<RemoteFile> = remote.files) =
+        startInstall(remote, files) { file, progress -> manager.installRemoteFile(remote, file, progress) }
+
+    fun update(update: AvailableUpdate) = updateEntry(listOf(update))
+
+    fun updateAll() = library.updates.groupBy { it.remote.ref }.values.forEach(::updateEntry)
+
+    /**
+     * Installs [updates], all of one feed entry. Folders from one archive share its file, which is installed once;
+     * folders of it changed by hand are left alone.
+     */
+    fun updateEntry(updates: List<AvailableUpdate>) {
+        val byFile = updates.distinctBy { it.file.id }
+        if (byFile.isEmpty()) return
+        startInstall(byFile.first().remote, byFile.map { it.file }) { file, progress ->
+            manager.installUpdate(byFile.first { it.file == file }, progress)
+        }
+    }
+
+    private fun refuseWhileClosing(): Boolean {
+        if (closing) showError("Shunter is closing, so it starts no new installs.")
+        return closing
+    }
+
+    private fun startInstall(
+        remote: RemoteMod,
+        files: List<RemoteFile>,
+        installFile: suspend (RemoteFile, DownloadProgress) -> List<InstalledFolder>,
+    ) {
         val key = remote.ref
-        if (key in operations) return
+        if (key in operations || refuseWhileClosing()) return
         if (files.isEmpty()) {
             showError("${remote.name} has no file to download on ${remote.source.label} yet.")
             return
@@ -360,7 +392,7 @@ class AppModel(
                         op.phase = Phase.DOWNLOADING
                         op.downloaded = 0
                         op.total = file.size
-                        manager.installRemoteFile(remote, file, progressOf(op))
+                        installFile(file, progressOf(op))
                     }
                 }
                 afterInstall(remote.name, installed)
@@ -378,10 +410,6 @@ class AppModel(
             }
         }
     }
-
-    fun update(update: AvailableUpdate) = install(update.remote, listOf(update.file))
-
-    fun updateAll() = library.updates.forEach(::update)
 
     fun reinstall(ref: String) {
         val remote = findRemote(ref)
@@ -666,6 +694,8 @@ class AppModel(
      * half moved or without its install record.
      */
     suspend fun shutdown() {
+        // Before taking the list: both run on the UI thread, so no install can start in between
+        closing = true
         val jobs = operations.values.mapNotNull { it.job }
         operations.values.forEach { if (it.phase == Phase.WAITING || it.phase == Phase.DOWNLOADING) it.cancel() }
         jobs.joinAll()

@@ -46,18 +46,32 @@ class ModInstaller(
     private val keepBackups: Int = 2,
 ) {
 
+    /**
+     * Installs every mod folder in [archive], except those in [skipFolders]: an update leaves alone folders of the
+     * same archive that were changed by hand. Fails when nothing is left to install.
+     */
     fun install(
         archive: Path,
         modsDir: Path,
         origin: InstallOrigin = InstallOrigin(),
         archiveSha256: String? = null,
+        skipFolders: Set<String> = emptySet(),
     ): List<InstalledFolder> {
         appDirs.ensureCreated()
         logger.info { "Installing $archive (sha256 ${archiveSha256 ?: "?"}, from ${origin.ref ?: "local archive"}) into $modsDir" }
         val work = appDirs.work.resolve("extract-${UUID.randomUUID()}")
         try {
             ArchiveExtractor.extract(archive, work)
-            val mods = findMods(work)
+            val found = findMods(work)
+            val mods = found.filter { it.folderName !in skipFolders }
+            found.filter {
+                it.folderName in skipFolders
+            }.forEach { logger.info { "Not replacing ${it.folderName}: changed outside shunter" } }
+            if (mods.isEmpty()) {
+                throw InstallException(
+                    "Not replacing ${found.joinToString { it.folderName }}: changed outside shunter. Remove or reinstall to replace.",
+                )
+            }
             modsDir.createDirectories()
             return mods.map { (root, manifest, folderName) ->
                 val installed = moveIntoPlace(root, modsDir.resolve(folderName), folderName, manifest)

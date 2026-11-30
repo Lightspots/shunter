@@ -102,6 +102,23 @@ class ModInstallerTest {
     }
 
     @Test
+    fun `leaves skipped folders of an archive alone`() {
+        val multi = archive(
+            "multi.zip",
+            TestFiles.inFolder("mod_a", TestFiles.modFiles("mod_a", revision = 2)) +
+                TestFiles.inFolder("mod_b", TestFiles.modFiles("mod_b", revision = 2)),
+        )
+        TestFiles.writeTree(modsDir.resolve("mod_b"), TestFiles.modFiles("mod_b", revision = 9))
+
+        val installed = installer().install(multi, modsDir, skipFolders = setOf("mod_b"))
+
+        assertEquals(listOf("mod_a"), installed.map { it.folderName })
+        assertEquals("revision 9", modsDir.resolve("mod_b/content/readme.txt").readText(), "changed by hand, kept")
+        assertNull(registry.get(modsDir, "mod_b"))
+        assertThrows<InstallException> { installer().install(multi, modsDir, skipFolders = setOf("mod_a", "mod_b")) }
+    }
+
+    @Test
     fun `archive without a mod changes nothing`() {
         val zip = archive("nomod.zip", mapOf("readme.txt" to "hello"))
 
