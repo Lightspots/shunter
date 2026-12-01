@@ -102,6 +102,31 @@ class ModInstallerTest {
     }
 
     @Test
+    fun `an update leaves folders changed by hand alone`() {
+        fun pack(revision: Int) = archive(
+            "pack-$revision.zip",
+            TestFiles.inFolder("mod_a", TestFiles.modFiles("mod_a", revision = revision)) +
+                TestFiles.inFolder("mod_b", TestFiles.modFiles("mod_b", revision = revision)),
+        )
+        installer().install(pack(1), modsDir)
+        // Changed by hand after shunter installed it, e.g. while the update was downloading
+        TestFiles.writeTree(modsDir.resolve("mod_b"), TestFiles.modFiles("mod_b", revision = 9))
+
+        val installed = installer().install(pack(2), modsDir, keepChangedFolders = true)
+
+        assertEquals(listOf("mod_a"), installed.map { it.folderName })
+        assertEquals("revision 2", modsDir.resolve("mod_a/content/readme.txt").readText())
+        assertEquals("revision 9", modsDir.resolve("mod_b/content/readme.txt").readText(), "changed by hand, kept")
+        assertEquals(1, registry.get(modsDir, "mod_b")?.revision, "its record still says what shunter installed")
+
+        TestFiles.writeTree(modsDir.resolve("mod_a"), TestFiles.modFiles("mod_a", revision = 8))
+        assertThrows<InstallException> { installer().install(pack(3), modsDir, keepChangedFolders = true) }
+        assertEquals("revision 8", modsDir.resolve("mod_a/content/readme.txt").readText())
+
+        assertEquals(listOf("mod_a", "mod_b"), installer().install(pack(3), modsDir).map { it.folderName }, "a plain install replaces them")
+    }
+
+    @Test
     fun `archive without a mod changes nothing`() {
         val zip = archive("nomod.zip", mapOf("readme.txt" to "hello"))
 

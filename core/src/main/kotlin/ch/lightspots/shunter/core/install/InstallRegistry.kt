@@ -1,6 +1,7 @@
 package ch.lightspots.shunter.core.install
 
 import ch.lightspots.shunter.core.feed.FeedSource
+import ch.lightspots.shunter.core.mod.InstalledMod
 import ch.lightspots.shunter.core.stateJson
 import kotlinx.serialization.Serializable
 import java.nio.file.Path
@@ -37,7 +38,10 @@ data class InstallRecord(
     val archiveSha256: String? = null,
     /** Epoch seconds. */
     val installedAt: Long,
-)
+) {
+    /** Whether [current], what the record's folder holds now, is still what shunter installed. */
+    fun matches(current: InstalledMod): Boolean = current.modId == modId && current.manifest?.revision == revision
+}
 
 @Serializable
 private data class RegistryFile(

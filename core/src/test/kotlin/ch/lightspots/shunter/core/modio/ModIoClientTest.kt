@@ -3,6 +3,7 @@ package ch.lightspots.shunter.core.modio
 import ch.lightspots.shunter.core.ModManager
 import ch.lightspots.shunter.core.TestFiles
 import ch.lightspots.shunter.core.net.HttpDownloader
+import ch.lightspots.shunter.core.parseJsonText
 import ch.lightspots.shunter.core.paths.AppDirs
 import ch.lightspots.shunter.core.paths.GamePaths
 import com.sun.net.httpserver.HttpExchange
@@ -159,6 +160,7 @@ class ModIoClientTest {
                 listOf(
                     "Bridge",
                 ),
+                "https://example.invalid/thumb.png",
             ),
             mod,
         )
@@ -166,6 +168,13 @@ class ModIoClientTest {
         val params = requests.single().params
         assertEquals("Brücke Bahn", params["_q"])
         assertEquals("10", params["_limit"])
+    }
+
+    @Test
+    fun `a blank logo thumbnail falls back to the original`() {
+        val json = parseJsonText("""{"id": 7, "name": "M", "logo": {"thumb_320x180": "", "original": "https://example.invalid/o.png"}}""")
+
+        assertEquals("https://example.invalid/o.png", ModIoParser.mod(json)?.logoUrl)
     }
 
     @Test
@@ -291,7 +300,8 @@ class ModIoClientTest {
           "modfile": {"id": 9, "mod_id": $id, "filesize": 2048, "filehash": {"md5": "abc"}, "version": " 1.2 ",
                       "download": {"binary_url": "https://example.invalid/file.zip", "date_expires": 1}},
           "stats": {"mod_id": $id, "downloads_total": 10, "subscribers_total": 5},
-          "tags": [{"name": "Bridge", "name_localized": "Brücke"}]
+          "tags": [{"name": "Bridge", "name_localized": "Brücke"}],
+          "logo": {"filename": "logo.png", "original": "https://example.invalid/logo.png", "thumb_320x180": "https://example.invalid/thumb.png"}
         }
     """.trimIndent()
 

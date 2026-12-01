@@ -48,6 +48,10 @@ class ModwerkstattClientTest {
     /** Tokens the fake server accepts. */
     private val validTokens = mutableSetOf(TOKEN)
 
+    /** Runs while the fake server answers `/api/me`, before the answer is sent. */
+    @Volatile
+    private var whileAnsweringMe: () -> Unit = {}
+
     private val baseUrl get() = "http://127.0.0.1:${server.address.port}"
 
     data class Request(val method: String, val path: String, val authorization: String?, val contentType: String?, val body: String)
@@ -81,12 +85,14 @@ class ModwerkstattClientTest {
                         respond(exchange, 422, """{"error": "invalid_code"}""")
                     }
 
-                "/api/me" ->
+                "/api/me" -> {
+                    whileAnsweringMe()
                     if (token in validTokens) {
                         respond(exchange, 200, """{"user": {"name": "Anna B.", "membership_until": "2027-06-30"}}""")
                     } else {
                         respond(exchange, 401, """{"error": "token_invalid"}""")
                     }
+                }
 
                 "/api/logout" ->
                     if (validTokens.remove(token)) {
@@ -172,6 +178,24 @@ class ModwerkstattClientTest {
         validTokens.clear()
         assertThrows<ModwerkstattAuthException> { runBlocking { manager.modwerkstattAccount() } }
         assertNull(manager.modwerkstattLogins.load())
+    }
+
+    @Test
+    fun `a sign-out or new sign-in while the account is checked wins`() = runBlocking {
+        val manager = manager()
+        signedIn(manager)
+        whileAnsweringMe = { manager.modwerkstattLogins.clear() }
+
+        assertNull(manager.modwerkstattAccount())
+        assertNull(manager.modwerkstattLogins.load(), "not stored again after the sign-out")
+
+        signedIn(manager)
+        validTokens.clear()
+        val newer = ModwerkstattLogin("newer-token", "anna@example.org", "Anna", null, Instant.now().plusSeconds(3600).epochSecond)
+        whileAnsweringMe = { manager.modwerkstattLogins.save(newer) }
+
+        assertThrows<ModwerkstattAuthException> { runBlocking { manager.modwerkstattAccount() } }
+        assertEquals(newer, manager.modwerkstattLogins.load(), "the refused old token does not forget the new sign-in")
     }
 
     @Test

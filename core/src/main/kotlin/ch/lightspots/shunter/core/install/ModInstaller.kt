@@ -1,6 +1,7 @@
 package ch.lightspots.shunter.core.install
 
 import ch.lightspots.shunter.core.archive.ArchiveExtractor
+import ch.lightspots.shunter.core.mod.ModLocation
 import ch.lightspots.shunter.core.mod.ModManifest
 import ch.lightspots.shunter.core.mod.ModScanner
 import ch.lightspots.shunter.core.paths.AppDirs
@@ -46,11 +47,17 @@ class ModInstaller(
     private val keepBackups: Int = 2,
 ) {
 
+    /**
+     * Installs every mod folder in [archive]. With [keepChangedFolders] (updates), folders that shunter installed and
+     * that were changed by hand since are left alone; this is checked right before each folder is replaced, so a
+     * change made while the archive was downloading counts too. Fails when that leaves nothing to install.
+     */
     fun install(
         archive: Path,
         modsDir: Path,
         origin: InstallOrigin = InstallOrigin(),
         archiveSha256: String? = null,
+        keepChangedFolders: Boolean = false,
     ): List<InstalledFolder> {
         appDirs.ensureCreated()
         logger.info { "Installing $archive (sha256 ${archiveSha256 ?: "?"}, from ${origin.ref ?: "local archive"}) into $modsDir" }
@@ -59,7 +66,13 @@ class ModInstaller(
             ArchiveExtractor.extract(archive, work)
             val mods = findMods(work)
             modsDir.createDirectories()
-            return mods.map { (root, manifest, folderName) ->
+            val skipped = mutableListOf<String>()
+            val result = mods.mapNotNull { (root, manifest, folderName) ->
+                if (keepChangedFolders && changedOutside(modsDir, folderName)) {
+                    logger.info { "Not replacing $folderName: changed outside shunter" }
+                    skipped += folderName
+                    return@mapNotNull null
+                }
                 val installed = moveIntoPlace(root, modsDir.resolve(folderName), folderName, manifest)
                 registry.put(
                     modsDir,
@@ -79,6 +92,10 @@ class ModInstaller(
                 }
                 installed
             }
+            if (result.isEmpty()) {
+                throw InstallException("Not replacing ${skipped.joinToString()}: changed outside shunter. Remove or reinstall to replace.")
+            }
+            return result
         } finally {
             if (work.exists()) work.deleteRecursively()
         }
@@ -96,6 +113,13 @@ class ModInstaller(
         pruneBackups(folderName)
         logger.info { "Removed $folderName from $modsDir, moved to $backup" }
         return backup
+    }
+
+    /** The folder holds a mod shunter installed, changed by hand since (another mod id or revision). */
+    private fun changedOutside(modsDir: Path, folderName: String): Boolean {
+        val record = registry.get(modsDir, folderName) ?: return false
+        val folder = modsDir.resolve(folderName)
+        return folder.isDirectory() && !record.matches(ModScanner.read(folder, ModLocation.LOCAL))
     }
 
     private data class FoundMod(val root: Path, val manifest: ModManifest, val folderName: String)
