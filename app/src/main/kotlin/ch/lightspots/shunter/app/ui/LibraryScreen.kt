@@ -289,7 +289,9 @@ private fun ModDetails(model: AppModel, library: LibraryData, mod: InstalledMod,
                     color = tone.fg,
                 )
             }
-            val op = update?.let { model.operations[it.remote.ref] }
+            val op =
+                update?.let { model.operations[it.remote.ref] }
+                    ?: model.operations[AppModel.removeKey(mod.folderName)]?.takeIf { mod.location == ModLocation.LOCAL }
             if (op != null) {
                 OperationProgress(op)
             }

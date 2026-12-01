@@ -248,11 +248,19 @@ class AppModel(
 
     private fun LibraryData.modIoMods() = mods.filter { it.location == ModLocation.MOD_IO }
 
+    /** Removes a local mod. Tracked as an operation, so [shutdown] waits for the folder to be moved. */
     fun remove(mod: InstalledMod) {
+        val key = removeKey(mod.folderName)
+        if (key in operations || refuseWhileClosing()) return
         val name = library.displayName(mod, language)
-        scope.launch {
+        val op = Operation(key, name)
+        operations[key] = op
+        op.job = scope.launch {
             try {
-                val backup = installLock.withLock { withContext(Dispatchers.IO) { manager.uninstall(mod.folderName) } }
+                val backup = installLock.withLock {
+                    op.phase = Phase.WORKING
+                    withContext(Dispatchers.IO) { manager.uninstall(mod.folderName) }
+                }
                 showInfo("Removed $name. It was moved to the backups (${backup.name}).")
                 if (selectedFolder == mod.folder) selectedFolder = null
             } catch (e: CancellationException) {
@@ -260,6 +268,8 @@ class AppModel(
             } catch (e: Exception) {
                 logger.error(e) { "Could not remove ${mod.folderName}" }
                 showError("Could not remove $name: ${e.readableMessage()}")
+            } finally {
+                operations.remove(key)
             }
             refreshLibrary()
         }
@@ -699,5 +709,10 @@ class AppModel(
         val jobs = operations.values.mapNotNull { it.job }
         operations.values.forEach { if (it.phase == Phase.WAITING || it.phase == Phase.DOWNLOADING) it.cancel() }
         jobs.joinAll()
+    }
+
+    companion object {
+        /** Key in [operations] of removing the local mod folder [folderName]. */
+        fun removeKey(folderName: String) = "remove:$folderName"
     }
 }
