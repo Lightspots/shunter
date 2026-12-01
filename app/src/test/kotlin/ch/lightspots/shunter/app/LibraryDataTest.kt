@@ -17,6 +17,7 @@ import ch.lightspots.shunter.core.modio.ModIoSubscriptions
 import kotlin.io.path.Path
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class LibraryDataTest {
@@ -146,6 +147,18 @@ class LibraryDataTest {
         assertEquals(listOf("No longer subscribed", "Subscribed, not downloaded yet"), problems.map { it.title })
         assertTrue(problems.all { it.severity == Severity.INFO })
         assertTrue("All mod.io subscriptions downloaded" !in data.passedChecks())
+    }
+
+    @Test
+    fun `only Mod Hub folders take a subscription's details`() {
+        val hub = mod("111", ModLocation.MOD_IO, modId = null)
+        val local = mod("111", ModLocation.LOCAL, modId = null)
+        val subscription = ModIoMod(111, "Better Signals", profileUrl = "https://mod.io/g/tf3/m/better-signals")
+        val data = LibraryData(mods = listOf(hub, local), modIo = ModIoSubscriptions(listOf(subscription), listOf(hub)))
+
+        assertEquals(subscription, data.subscriptionOf(hub))
+        assertNull(data.subscriptionOf(local), "a local folder named like a mod.io id")
+        assertNull(data.pageUrl(local) { null })
     }
 
     @Test

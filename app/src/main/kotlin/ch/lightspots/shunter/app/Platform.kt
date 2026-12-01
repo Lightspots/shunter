@@ -93,7 +93,7 @@ object Launcher {
 object Previews {
     private const val MAX_ENTRIES = 400
 
-    /** Counts [clear] calls; guarded by `cache`. */
+    /** Counts [clear] and [evict] calls; guarded by `cache`. */
     private var clears = 0
 
     /** Larger pictures are not decoded: a small compressed file can unpack to gigabytes (8K × 5K is 40 M pixels). */
@@ -124,6 +124,12 @@ object Previews {
 
     fun clear() = synchronized(cache) {
         cache.clear()
+        clears++
+    }
+
+    /** Forgets the pictures in [folders], e.g. after an install replaced them. */
+    fun evict(folders: Collection<Path>) = synchronized(cache) {
+        cache.keys.removeAll { (path, _) -> folders.any { path.startsWith(it) } }
         clears++
     }
 

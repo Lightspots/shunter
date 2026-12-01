@@ -29,6 +29,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -84,7 +85,7 @@ fun LibraryScreen(model: AppModel) {
 
         if (!model.canInstall) {
             Banner(
-                "The Transport Fever 3 mod folder was not found. Start the game once, then rescan. " +
+                "The Transport Fever 3 mod folder was not found. Start the game once, then restart Shunter. " +
                     "Until then Shunter cannot install mods.",
             )
         }
@@ -158,7 +159,10 @@ fun LibraryScreen(model: AppModel) {
                     }
                 }
                 if (selected != null) {
-                    ModDetails(model, library, selected, onRemove = { removing = it }, modifier = Modifier.width(detailsWidth))
+                    // Keyed, so another mod's details start at the top
+                    key(selected.folder) {
+                        ModDetails(model, library, selected, onRemove = { removing = it }, modifier = Modifier.width(detailsWidth))
+                    }
                 }
             }
         }
@@ -251,7 +255,7 @@ private fun ModDetails(model: AppModel, library: LibraryData, mod: InstalledMod,
     val name = library.displayName(mod, model.language)
     val text = mod.metadata?.localized(model.language)
     val update = library.updateFor(mod)
-    val subscription = library.modIo?.subscriptionOf(mod)
+    val subscription = library.subscriptionOf(mod)
     val pageUrl = library.pageUrl(mod) { ref -> model.findRemote(ref)?.pageUrl }
 
     Panel(modifier, padding = PaddingValues(20.dp)) {
@@ -348,7 +352,7 @@ private fun LargePreview(name: String, image: ImageBitmap?, tone: Tone) {
 /** The mod's `_metadata/0.png`; mod.io packages have none, for them the logo on mod.io. */
 @Composable
 private fun rememberModImage(model: AppModel, library: LibraryData, mod: InstalledMod, maxWidth: Int): ImageBitmap? {
-    val logo = if (mod.location == ModLocation.MOD_IO && mod.metadata == null) library.modIo?.subscriptionOf(mod)?.logoUrl else null
+    val logo = if (mod.metadata == null) library.subscriptionOf(mod)?.logoUrl else null
     val local = rememberLocalImage(if (logo == null) mod.previewImage else null, maxWidth, model.previewGeneration)
     val remote = rememberRemoteImage(logo, model.manager.images, maxWidth)
     return local ?: remote

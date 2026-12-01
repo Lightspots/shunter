@@ -126,8 +126,12 @@ class ModManager(
      * Installs the file of [update]. Other mod folders in the same archive that were changed outside shunter are
      * left alone, as [availableUpdates] leaves them out.
      */
-    suspend fun installUpdate(update: AvailableUpdate, progress: DownloadProgress? = null): List<InstalledFolder> =
-        installRemoteFile(update.remote, update.file, progress, keepChangedFolders = true)
+    suspend fun installUpdate(
+        update: AvailableUpdate,
+        progress: DownloadProgress? = null,
+        onInstalling: (() -> Unit)? = null,
+    ): List<InstalledFolder> =
+        installRemoteFile(update.remote, update.file, progress, keepChangedFolders = true, onInstalling = onInstalling)
 
     suspend fun installRemoteFile(
         mod: RemoteMod,
@@ -135,6 +139,8 @@ class ModManager(
         progress: DownloadProgress? = null,
         /** Leave folders changed by hand alone, see [ModInstaller.install]. */
         keepChangedFolders: Boolean = false,
+        /** Called on an IO thread when the download is done and the mod folders are about to change. */
+        onInstalling: (() -> Unit)? = null,
     ): List<InstalledFolder> = withContext(Dispatchers.IO) {
         val archive = appDirs.ensureCreated().downloads.resolve(downloadFileName(mod, file))
         val headers = if (mod.source == FeedSource.MODWERKSTATT) modwerkstattHeaders(file.downloadUrl) else emptyMap()
@@ -147,6 +153,7 @@ class ModManager(
             remoteChangedAt = file.changedAt,
             version = mod.version,
         )
+        onInstalling?.invoke()
         installer.install(archive, modsDir, origin, sha256, keepChangedFolders)
     }
 
@@ -181,7 +188,7 @@ class ModManager(
         require(code.isNotBlank()) { "The code is empty" }
         val login = modwerkstattClient().confirmCode(email, code, deviceName)
         withContext(Dispatchers.IO) {
-            modwerkstattLogins.save(login)
+            synchronized(modwerkstattLoginLock) { modwerkstattLogins.save(login) }
             // Signed in, the list may hold more mods
             feeds.clearCache(FeedSource.MODWERKSTATT)
         }
@@ -190,7 +197,8 @@ class ModManager(
 
     /**
      * The sign-in with the account details modwerkstatt.com has now, null when not signed in. A sign-in
-     * modwerkstatt.com no longer accepts is forgotten and [ModwerkstattAuthException] thrown.
+     * modwerkstatt.com no longer accepts is forgotten and [ModwerkstattAuthException] thrown. A sign-out or
+     * new sign-in while modwerkstatt.com answers wins: the answer then changes nothing.
      */
     suspend fun modwerkstattAccount(): ModwerkstattLogin? {
         val stored = withContext(Dispatchers.IO) { modwerkstattLogins.load() } ?: return null
@@ -198,11 +206,20 @@ class ModManager(
             if (stored.isExpired()) throw ModwerkstattAuthException("The modwerkstatt.com sign-in has expired.")
             modwerkstattClient().me(stored)
         } catch (e: ModwerkstattAuthException) {
-            withContext(Dispatchers.IO) { forgetModwerkstattLogin() }
+            withContext(Dispatchers.IO) { ifStillSignedIn(stored) { forgetModwerkstattLogin() } }
             throw e
         }
-        if (current != stored) withContext(Dispatchers.IO) { modwerkstattLogins.save(current) }
-        return current
+        return withContext(Dispatchers.IO) {
+            val unchanged = ifStillSignedIn(stored) { if (current != stored) modwerkstattLogins.save(current) }
+            if (unchanged) current else modwerkstattLogin()
+        }
+    }
+
+    /** Runs [block] only when [login]'s token is still the stored one; false when it is not. */
+    private fun ifStillSignedIn(login: ModwerkstattLogin, block: () -> Unit): Boolean = synchronized(modwerkstattLoginLock) {
+        if (modwerkstattLogins.load()?.token != login.token) return false
+        block()
+        true
     }
 
     /**
@@ -229,8 +246,11 @@ class ModManager(
         return result
     }
 
+    /** Guards checking the stored modwerkstatt.com sign-in and changing it, see [ifStillSignedIn]. */
+    private val modwerkstattLoginLock = Any()
+
     private fun forgetModwerkstattLogin() {
-        modwerkstattLogins.clear()
+        synchronized(modwerkstattLoginLock) { modwerkstattLogins.clear() }
         feeds.clearCache(FeedSource.MODWERKSTATT)
     }
 

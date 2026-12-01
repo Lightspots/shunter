@@ -12,6 +12,7 @@ import ch.lightspots.shunter.core.feed.FeedSource
 import ch.lightspots.shunter.core.install.InstallRecord
 import ch.lightspots.shunter.core.mod.InstalledMod
 import ch.lightspots.shunter.core.mod.ModLocation
+import ch.lightspots.shunter.core.modio.ModIoMod
 import ch.lightspots.shunter.core.modio.ModIoSubscriptions
 import java.nio.file.Path
 
@@ -48,9 +49,12 @@ data class LibraryData(
 
     fun missingFor(mod: InstalledMod): List<MissingDependency> = missingByFolder[mod.folder].orEmpty()
 
+    /** The mod.io subscription of a Mod Hub folder; other folders have none, even when named like a mod.io id. */
+    fun subscriptionOf(mod: InstalledMod): ModIoMod? = if (mod.location == ModLocation.MOD_IO) modIo?.subscriptionOf(mod) else null
+
     /** mod.io packages have no `_metadata`, so their name comes from the subscription. */
     fun displayName(mod: InstalledMod, language: String?): String = if (mod.metadata == null && mod.location == ModLocation.MOD_IO) {
-        modIo?.subscriptionOf(mod)?.name ?: mod.displayName(language)
+        subscriptionOf(mod)?.name ?: mod.displayName(language)
     } else {
         mod.displayName(language)
     }
@@ -94,7 +98,7 @@ data class LibraryData(
             ModLocation.MOD_IO -> when {
                 modIo == null -> ModStatus(StatusKind.OK, "Mod Hub")
 
-                modIo.subscriptionOf(mod) != null -> ModStatus(StatusKind.OK, "Subscribed")
+                subscriptionOf(mod) != null -> ModStatus(StatusKind.OK, "Subscribed")
 
                 else -> ModStatus(
                     StatusKind.WARN,
@@ -139,7 +143,7 @@ data class LibraryData(
 
     /** The page on the mod's site: from `modinfo.json`, else from the feed it was installed from. */
     fun pageUrl(mod: InstalledMod, feedPage: (String) -> String?): String? = mod.metadata?.url ?: recordFor(mod)?.origin?.ref?.let(feedPage)
-        ?: modIo?.subscriptionOf(mod)?.profileUrl
+        ?: subscriptionOf(mod)?.profileUrl
 
     /** What keeps mods from loading or Shunter from updating them, most serious first. */
     fun problems(feedIssues: Map<FeedSource, FeedIssue> = emptyMap(), modIoIssue: String? = null, language: String? = null): List<Problem> =

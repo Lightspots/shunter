@@ -44,6 +44,7 @@ import java.time.Duration
 import java.time.Instant
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.io.path.isDirectory
 import kotlin.io.path.name
 
 private val logger = KotlinLogging.logger {}
@@ -116,6 +117,9 @@ class AppModel(
         private set
     var feedsLoading by mutableStateOf(false)
         private set
+
+    /** Feed loads under way; [feedsLoading] stays set until the last one ends. */
+    private var feedLoads = 0
     var modIoIssue by mutableStateOf<String?>(null)
         private set
 
@@ -159,6 +163,9 @@ class AppModel(
 
     /** Changes with every modwerkstatt.com sign-in or sign-out; a mod list loaded before belongs to the old state. */
     private var modwerkstattGeneration = 0
+
+    /** Counts mod.io subscription reads, so only the latest one publishes its answer. */
+    private var modIoReadGeneration = 0
 
     /** Theme saves run in the order the user chose them. */
     private val themeLock = Mutex()
@@ -228,7 +235,13 @@ class AppModel(
             }
         }
         libraryJob = job
-        job.join()
+        // A newer scan cancels this one; wait for it, so callers see a library scanned after they asked
+        var waitingFor = job
+        waitingFor.join()
+        while (libraryJob !== waitingFor) {
+            waitingFor = libraryJob ?: break
+            waitingFor.join()
+        }
     }
 
     private fun scanLibrary(feeds: List<FeedResult>): LibraryData {
@@ -248,6 +261,8 @@ class AppModel(
 
     private fun LibraryData.modIoMods() = mods.filter { it.location == ModLocation.MOD_IO }
 
+    private fun InstalledMod.isSameVersion(other: InstalledMod) = modId == other.modId && manifest?.revision == other.manifest?.revision
+
     /** Removes a local mod. Tracked as an operation, so [shutdown] waits for the folder to be moved. */
     fun remove(mod: InstalledMod) {
         val key = removeKey(mod.folderName)
@@ -259,10 +274,21 @@ class AppModel(
             try {
                 val backup = installLock.withLock {
                     op.phase = Phase.WORKING
-                    withContext(Dispatchers.IO) { manager.uninstall(mod.folderName) }
+                    withContext(Dispatchers.IO) {
+                        // An install while this waited may have replaced the folder: remove only what the user chose
+                        if (mod.folder.isDirectory() && !ModScanner.read(mod.folder, ModLocation.LOCAL).isSameVersion(mod)) {
+                            null
+                        } else {
+                            manager.uninstall(mod.folderName)
+                        }
+                    }
                 }
-                showInfo("Removed $name. It was moved to the backups (${backup.name}).")
-                if (selectedFolder == mod.folder) selectedFolder = null
+                if (backup == null) {
+                    showError("$name was replaced before it could be removed, so it was kept. Check it and remove it again if needed.")
+                } else {
+                    showInfo("Removed $name. It was moved to the backups (${backup.name}).")
+                    if (selectedFolder == mod.folder) selectedFolder = null
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -310,6 +336,7 @@ class AppModel(
     }
 
     private suspend fun loadFeeds(force: Boolean, sources: Collection<FeedSource> = FeedSource.entries) {
+        feedLoads++
         feedsLoading = true
         val maxAge = if (force) Duration.ZERO else Duration.ofHours(1)
         val modwerkstattAtStart = modwerkstattGeneration
@@ -328,7 +355,7 @@ class AppModel(
             feeds = newFeeds
             feedIssues = newIssues
         } finally {
-            feedsLoading = false
+            feedsLoading = --feedLoads > 0
         }
         refreshLibrary()
     }
@@ -358,8 +385,9 @@ class AppModel(
         return feeds[source]?.mods?.firstOrNull { it.id == ref.substringAfter(':') }
     }
 
-    fun install(remote: RemoteMod, files: List<RemoteFile> = remote.files) =
-        startInstall(remote, files) { file, progress -> manager.installRemoteFile(remote, file, progress) }
+    fun install(remote: RemoteMod, files: List<RemoteFile> = remote.files) = startInstall(remote, files) { file, progress, onInstalling ->
+        manager.installRemoteFile(remote, file, progress, onInstalling = onInstalling)
+    }
 
     fun update(update: AvailableUpdate) = updateEntry(listOf(update))
 
@@ -372,8 +400,8 @@ class AppModel(
     fun updateEntry(updates: List<AvailableUpdate>) {
         val byFile = updates.distinctBy { it.file.id }
         if (byFile.isEmpty()) return
-        startInstall(byFile.first().remote, byFile.map { it.file }) { file, progress ->
-            manager.installUpdate(byFile.first { it.file == file }, progress)
+        startInstall(byFile.first().remote, byFile.map { it.file }) { file, progress, onInstalling ->
+            manager.installUpdate(byFile.first { it.file == file }, progress, onInstalling)
         }
     }
 
@@ -385,7 +413,7 @@ class AppModel(
     private fun startInstall(
         remote: RemoteMod,
         files: List<RemoteFile>,
-        installFile: suspend (RemoteFile, DownloadProgress) -> List<InstalledFolder>,
+        installFile: suspend (RemoteFile, DownloadProgress, onInstalling: () -> Unit) -> List<InstalledFolder>,
     ) {
         val key = remote.ref
         if (key in operations || refuseWhileClosing()) return
@@ -395,21 +423,32 @@ class AppModel(
         }
         val op = Operation(key, remote.name)
         operations[key] = op
+        val installed = mutableListOf<InstalledFolder>()
         op.job = scope.launch {
             try {
-                val installed = installLock.withLock {
-                    files.flatMap { file ->
+                installLock.withLock {
+                    for (file in files) {
                         op.phase = Phase.DOWNLOADING
                         op.downloaded = 0
                         op.total = file.size
-                        installFile(file, progressOf(op))
+                        // The download is done: set without waiting for a byte count, which may have no total
+                        val onInstalling: () -> Unit = { scope.launch(Dispatchers.Main) { op.phase = Phase.INSTALLING } }
+                        installed += installFile(file, progressOf(op), onInstalling)
                     }
                 }
                 afterInstall(remote.name, installed)
             } catch (e: CancellationException) {
                 logger.info { "Cancelled installing ${remote.ref}" }
-                // Files installed before the cancel stay; this coroutine is cancelled, so refresh in a new one
-                scope.launch { refreshLibrary() }
+                // Files installed before the cancel stay; this coroutine is cancelled, so report and refresh in a new one
+                scope.launch {
+                    if (installed.isEmpty()) {
+                        showInfo("Cancelled installing ${remote.name}.")
+                        refreshLibrary()
+                    } else {
+                        showInfo("Cancelled installing ${remote.name}. What was installed before stays.")
+                        afterInstall(remote.name, installed)
+                    }
+                }
                 throw e
             } catch (e: Exception) {
                 logger.error(e) { "Could not install ${remote.ref}" }
@@ -452,6 +491,9 @@ class AppModel(
         val folders = installed.joinToString { it.folderName }
         val backup = if (installed.any { it.backup != null }) " The previous version is in the backups." else ""
         showInfo("Installed $name ($folders).$backup")
+        // Same folders, new pictures
+        Previews.evict(installed.map { it.target })
+        previewGeneration++
         refreshLibrary()
         val installedMods = withContext(Dispatchers.IO) { installed.map { ModScanner.read(it.target, ModLocation.LOCAL) } }
         val missing = manager.missingDependencies(installedMods, library.mods)
@@ -463,27 +505,29 @@ class AppModel(
     // ---- mod.io ----
 
     private suspend fun loadModIoSubscriptions() {
+        val generation = ++modIoReadGeneration
         if (modIoLogin == null) {
             library = library.copy(modIo = null)
             modIoIssue = null
             return
         }
-        // Signed out or in as someone else meanwhile: the answer belongs to the old account
+        // Signed out or in as someone else meanwhile, or a newer read started: the answer is out of date
         val login = modIoLogin
+        fun latest() = modIoLogin === login && generation == modIoReadGeneration
         try {
             val subscriptions = manager.modIoSubscriptions(language, library.modIoMods())
                 ?: return
-            if (modIoLogin !== login) return
+            if (!latest()) return
             library = library.copy(modIo = ModIoSubscriptions(subscriptions.subscribed, library.modIoMods()))
             modIoIssue = null
         } catch (e: CancellationException) {
             throw e
         } catch (e: ModIoAuthException) {
             logger.warn(e) { "Could not load mod.io subscriptions" }
-            if (modIoLogin === login) modIoIssue = "${e.message} Sign in to mod.io again in Settings."
+            if (latest()) modIoIssue = "${e.message} Sign in to mod.io again in Settings."
         } catch (e: Exception) {
             logger.warn(e) { "Could not load mod.io subscriptions" }
-            if (modIoLogin === login) modIoIssue = e.readableMessage()
+            if (latest()) modIoIssue = e.readableMessage()
         }
     }
 
@@ -507,6 +551,7 @@ class AppModel(
             throw e
         } catch (e: Exception) {
             logger.warn(e) { "mod.io search failed" }
+            if (modIoLogin !== login) return
             // The results of the previous query do not match this one
             modIoResults = emptyList()
             modIoResultsTotal = 0
@@ -588,6 +633,8 @@ class AppModel(
             }
             modIoLogin = null
             modIoResults = emptyList()
+            modIoResultsTotal = 0
+            modIoSearchError = null
             loadModIoSubscriptions()
             showInfo("Signed out of mod.io. The token is deleted on this computer.")
         }
@@ -597,15 +644,19 @@ class AppModel(
 
     private suspend fun checkModwerkstattAccount() {
         if (modwerkstattLogin == null) return
+        // Signed out or in again while modwerkstatt.com answered: that wins
+        val generation = modwerkstattGeneration
         try {
-            modwerkstattLogin = manager.modwerkstattAccount()
+            val account = manager.modwerkstattAccount()
+            if (generation == modwerkstattGeneration) modwerkstattLogin = account
         } catch (e: CancellationException) {
             throw e
         } catch (e: ModwerkstattAuthException) {
             logger.info { "modwerkstatt.com sign-in no longer valid: ${e.message}" }
+            if (generation != modwerkstattGeneration) return
             modwerkstattGeneration++
             modwerkstattLogin = null
-            feeds = feeds - FeedSource.MODWERKSTATT
+            dropModwerkstattFeed()
             showError("${e.message} Sign in again in Settings to see mods that are not public yet.")
             loadFeeds(force = true, listOf(FeedSource.MODWERKSTATT))
         } catch (e: Exception) {
@@ -656,8 +707,7 @@ class AppModel(
             }
             modwerkstattGeneration++
             modwerkstattLogin = null
-            // Its mod list held mods that are not public; it must not stay when the public one cannot be loaded
-            feeds = feeds - FeedSource.MODWERKSTATT
+            dropModwerkstattFeed()
             showInfo(
                 when (result) {
                     ModwerkstattLogoutResult.FORGOTTEN_LOCALLY ->
@@ -668,6 +718,20 @@ class AppModel(
             )
             loadFeeds(force = true, listOf(FeedSource.MODWERKSTATT))
         }
+    }
+
+    /**
+     * Forgets the signed-in modwerkstatt.com mod list and the updates found in it: it held mods that are not public,
+     * and must not stay when the public one cannot be loaded.
+     */
+    private fun dropModwerkstattFeed() {
+        feeds = feeds - FeedSource.MODWERKSTATT
+        library = library.copy(
+            updates = library.updates.filter { it.remote.source != FeedSource.MODWERKSTATT },
+            checkedSources = library.checkedSources - FeedSource.MODWERKSTATT,
+        )
+        // A scan under way still uses the old list; this one replaces it
+        scope.launch { refreshLibrary() }
     }
 
     // ---- Messages ----
